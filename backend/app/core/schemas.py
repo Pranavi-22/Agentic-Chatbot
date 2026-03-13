@@ -138,6 +138,21 @@ class RAGResponse(BaseModel):
     timings_ms: Dict[str, float]
 
 
+class AgentQueryRequest(RAGQuery):
+    """Agent query request (LangChain orchestration)."""
+
+    create_ticket_on_unresolved: bool = True
+
+
+class AgentQueryResponse(BaseModel):
+    """Agent query response with optional action result."""
+
+    answer: str
+    mode: Literal["qa", "qa_action", "action_only"] = "qa"
+    sources: List[Dict[str, Any]] = Field(default_factory=list)
+    ticket: Optional[Dict[str, Any]] = None
+
+
 class UserSignupRequest(BaseModel):
     """User registration payload."""
 

@@ -200,6 +200,20 @@ class VectorDatabase:
                     messages JSONB NOT NULL DEFAULT '[]'::jsonb
                 )
             """)
+            # Training tickets table (agent fallback actions)
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS training_tickets (
+                    ticket_id VARCHAR(32) PRIMARY KEY,
+                    question TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    requested_by UUID REFERENCES users(id) ON DELETE SET NULL,
+                    link TEXT NOT NULL,
+                    status VARCHAR(32) NOT NULL DEFAULT 'open',
+                    created_at TIMESTAMP DEFAULT NOW()
+                )
+                """
+            )
             cur.execute(
                 """
                 SELECT data_type
@@ -227,6 +241,7 @@ class VectorDatabase:
             cur.execute("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires_at ON refresh_tokens(expires_at)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_id ON chat_sessions(user_id)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated_at ON chat_sessions(updated_at DESC)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_training_tickets_created_at ON training_tickets(created_at DESC)")
 
             conn.commit()
             cur.close()
@@ -597,6 +612,70 @@ class VectorDatabase:
             )
             conn.commit()
             cur.close()
+
+    def create_training_ticket(
+        self,
+        ticket_id: str,
+        question: str,
+        reason: str,
+        requested_by: Optional[str],
+        link: str,
+        status: str = "open",
+    ) -> Dict[str, Any]:
+        with self.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO training_tickets (ticket_id, question, reason, requested_by, link, status)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (ticket_id) DO UPDATE
+                SET question = EXCLUDED.question,
+                    reason = EXCLUDED.reason,
+                    requested_by = EXCLUDED.requested_by,
+                    link = EXCLUDED.link,
+                    status = EXCLUDED.status
+                RETURNING ticket_id, question, reason, requested_by, link, status, created_at
+                """,
+                (ticket_id, question, reason, requested_by, link, status),
+            )
+            row = cur.fetchone()
+            conn.commit()
+            cur.close()
+            return {
+                "ticket_id": row[0],
+                "question": row[1],
+                "reason": row[2],
+                "requested_by": str(row[3]) if row[3] else None,
+                "link": row[4],
+                "status": row[5],
+                "created_at": row[6],
+            }
+
+    def get_training_ticket(self, ticket_id: str) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT ticket_id, question, reason, requested_by, link, status, created_at
+                FROM training_tickets
+                WHERE ticket_id = %s
+                LIMIT 1
+                """,
+                (ticket_id,),
+            )
+            row = cur.fetchone()
+            cur.close()
+            if not row:
+                return None
+            return {
+                "ticket_id": row[0],
+                "question": row[1],
+                "reason": row[2],
+                "requested_by": str(row[3]) if row[3] else None,
+                "link": row[4],
+                "status": row[5],
+                "created_at": row[6],
+            }
 
     # ---------------------------------------------------------------------
     # Chat session helpers

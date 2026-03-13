@@ -9,6 +9,8 @@ cryptography
 psycopg2-binary
 pgvector
 langchain
+langchain-openai
 langchain-text-splitters
+langsmith
 sentence-transformers
 google-genai

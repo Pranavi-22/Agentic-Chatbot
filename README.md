@@ -23,7 +23,7 @@ RAG-Chatbot/
 
 - Python 3.10+
 - Node.js 18+
-- Docker (for local PostgreSQL + pgvector)
+- Docker (for local PostgreSQL + pgvector + Zammad)
 
 ## Quick Start
 
@@ -33,7 +33,13 @@ RAG-Chatbot/
 docker compose -f backend/docker-compose.postgres.yml up -d
 ```
 
-2. Configure backend environment.
+2. Start Zammad (optional for agent ticketing, required if you want real ticket links).
+
+```bash
+docker compose -f docker-compose.zammad.yml up -d
+```
+
+3. Configure backend environment.
 
 Create `backend/.env`:
 
@@ -57,9 +63,19 @@ RAG_MIN_DISTINCT_SECTIONS=2
 OPENROUTER_MODEL=deepseek/deepseek-r1-0528:free
 LOCAL_LLM_URL=http://localhost:11434/api/generate
 LOCAL_LLM_MODEL=llama3.1:8b
+
+# Optional: LangChain agent + Zammad ticket integration
+ZAMMAD_ENABLED=true
+ZAMMAD_BASE_URL=http://localhost:8081
+ZAMMAD_API_TOKEN=
+ZAMMAD_DEFAULT_CUSTOMER=admin@example.com
+ZAMMAD_DEFAULT_CUSTOMER_EMAIL=admin@example.com
+ZAMMAD_GROUP=Users
+ZAMMAD_PRIORITY=2 normal
+ZAMMAD_TIMEOUT_SECONDS=15
 ```
 
-3. Install and run backend.
+4. Install and run backend.
 
 ```bash
 cd backend
@@ -69,7 +85,7 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-4. Install and run frontend (new terminal).
+5. Install and run frontend (new terminal).
 
 ```bash
 cd frontend
@@ -89,6 +105,7 @@ VITE_API_BASE_URL=http://localhost:8000/api/v1
 - Backend health: `http://localhost:8000/health`
 - Backend docs: `http://localhost:8000/docs`
 - Frontend app: `http://localhost:5173`
+- Zammad UI: `http://localhost:8081`
 
 ## Backend API Workflow
 
@@ -151,6 +168,40 @@ Event format:
 ```json
 {"type":"status|token|source|final|error|done","data":{}}
 ```
+
+## Agent Ticketing (LangChain + Zammad)
+
+Use this endpoint for tool-based agent behavior and ticket creation:
+- `POST /api/v1/agent/query`
+
+Notes:
+- Frontend routes `openai` provider to `/agent/query`.
+- Frontend routes `local`/`openrouter` to `/rag/query` streaming endpoints.
+- Real ticket creation happens only when `/agent/query` is used and `ZAMMAD_ENABLED=true`.
+
+Example:
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/agent/query" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "question": "Please create a training ticket for unresolved escrow dispute policy.",
+    "llm_provider": "openai",
+    "classification_filter": ["public"],
+    "top_k": 5,
+    "min_similarity": 0.2,
+    "create_ticket_on_unresolved": true
+  }'
+```
+
+Expected ticket link format:
+- `http://localhost:8081/#ticket/zoom/<id>`
+
+If ticket creation fails with `Token authorization failed`:
+- Regenerate Zammad API token.
+- Ensure token has ticket create/write permission.
+- Restart backend after updating `backend/.env`.
 
 ## Important Behavior
 

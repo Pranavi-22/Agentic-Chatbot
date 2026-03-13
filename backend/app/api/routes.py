@@ -36,6 +36,8 @@ from app.core.auth import (
 from app.core.database import VectorDatabase
 from app.core.enums import DataClassification, DocumentStatus, LLMProvider
 from app.core.schemas import (
+    AgentQueryRequest,
+    AgentQueryResponse,
     AuthMessageResponse,
     AuthTokenResponse,
     ChatSessionPayload,
@@ -50,6 +52,7 @@ from app.core.schemas import (
     UserSignupRequest,
     VectorizationConfig,
 )
+from app.agent.langchain_agent import LangChainAgentRunner
 from app.extraction.dynamic import DynamicExtractor
 from app.extraction.pii import PIIDetector
 from app.rag.engine import (
@@ -73,6 +76,7 @@ router = APIRouter(prefix="/api/v1")
 
 _vector_db: VectorDatabase = None
 _rag_engine: RAGEngine = None
+_langchain_agent: LangChainAgentRunner = None
 _pii_detector = PIIDetector()
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -449,6 +453,13 @@ def get_rag_engine() -> RAGEngine:
     if _rag_engine is None:
         _rag_engine = RAGEngine(get_vector_db())
     return _rag_engine
+
+
+def get_langchain_agent() -> LangChainAgentRunner:
+    global _langchain_agent
+    if _langchain_agent is None:
+        _langchain_agent = LangChainAgentRunner(get_rag_engine())
+    return _langchain_agent
 
 
 def _build_user_public(user: Dict[str, Any]) -> UserPublic:
@@ -1117,6 +1128,18 @@ async def rag_query_endpoint(
     except Exception as e:
         logger.error(f"❌ RAG query failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/agent/query", response_model=AgentQueryResponse)
+async def agent_query_endpoint(
+    query: AgentQueryRequest,
+    current_user: Dict[str, Any] = Security(get_current_user),
+):
+    """LangChain agent query with tool orchestration."""
+    agent = get_langchain_agent()
+    user_id = str(current_user["id"])
+    user_email = str(current_user.get("email", "")).strip() or None
+    return agent.run(query, user_id=user_id, user_email=user_email)
 
 
 @router.post("/rag/query/stream")

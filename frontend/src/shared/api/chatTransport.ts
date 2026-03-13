@@ -16,6 +16,13 @@ interface RAGQueryResponse {
   timings_ms?: Record<string, number>;
 }
 
+interface AgentQueryResponse {
+  answer: string;
+  mode?: 'qa' | 'qa_action' | 'action_only';
+  sources?: Array<Record<string, unknown>>;
+  ticket?: Record<string, unknown> | null;
+}
+
 const STREAMING_PROVIDERS = new Set(['local', 'openrouter']);
 
 function toSourceEventPayload(source: Record<string, unknown>, index: number) {
@@ -70,7 +77,9 @@ export class SseChatTransport implements ChatTransport {
       return;
     }
 
-    const response = await authorizedFetch(`${API_BASE_URL}/rag/query`, {
+    const useAgentEndpoint = payload.llm_provider === 'openai';
+    const endpoint = useAgentEndpoint ? `${API_BASE_URL}/agent/query` : `${API_BASE_URL}/rag/query`;
+    const response = await authorizedFetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -90,7 +99,7 @@ export class SseChatTransport implements ChatTransport {
       throw new Error(detail);
     }
 
-    const body = (await response.json()) as RAGQueryResponse;
+    const body = (await response.json()) as RAGQueryResponse | AgentQueryResponse;
     yield {
       type: 'status',
       data: {
@@ -122,13 +131,47 @@ export class SseChatTransport implements ChatTransport {
       }
     }
 
+    const ticket = (body as AgentQueryResponse).ticket;
+    if (ticket && typeof ticket === 'object') {
+      const link = typeof ticket.link === 'string' ? ticket.link : '';
+      const ticketId = typeof ticket.ticket_id === 'string' ? ticket.ticket_id : 'TRAINING-TICKET';
+      yield {
+        type: 'source',
+        data: {
+          id: ticketId,
+          title: `Training Ticket ${ticketId}`,
+          snippet: link || 'Ticket created successfully',
+          score: 1,
+          metadata: ticket,
+        },
+      };
+    }
+
+    let finalAnswer = body.answer ?? '';
+    if (ticket && typeof ticket === 'object' && typeof ticket.link === 'string' && ticket.link) {
+      finalAnswer = `${finalAnswer}\n\nTicket Link: ${ticket.link}`;
+    }
+
+    const timingsMs =
+      'timings_ms' in body && body.timings_ms && typeof body.timings_ms === 'object'
+        ? body.timings_ms
+        : {};
+    const retrievedCount =
+      'retrieved_count' in body && typeof body.retrieved_count === 'number'
+        ? body.retrieved_count
+        : sources.length;
+    const promptContextCount =
+      'prompt_context_count' in body && typeof body.prompt_context_count === 'number'
+        ? body.prompt_context_count
+        : 0;
+
     yield {
       type: 'final',
       data: {
-        answer: body.answer ?? '',
-        timings_ms: body.timings_ms ?? {},
-        retrieved_count: body.retrieved_count ?? sources.length,
-        prompt_context_count: body.prompt_context_count ?? 0,
+        answer: finalAnswer,
+        timings_ms: timingsMs,
+        retrieved_count: retrievedCount,
+        prompt_context_count: promptContextCount,
       },
     };
     yield {
