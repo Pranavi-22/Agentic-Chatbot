@@ -43,6 +43,7 @@ from app.core.schemas import (
     ChatSessionPayload,
     ChatSessionSummaryPayload,
     ChunkingConfig,
+    CreateTicketRequest,
     DataSourceDefinition,
     RAGQuery,
     RAGResponse,
@@ -1130,6 +1131,47 @@ async def rag_query_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.post("/agent/ticket/create", response_model=AgentQueryResponse)
+async def agent_create_ticket_endpoint(
+    payload: CreateTicketRequest,
+    current_user: Dict[str, Any] = Security(get_current_user),
+):
+    """Create a Zammad ticket after user confirms via modal."""
+    agent_runner = get_langchain_agent()
+    user_id = str(current_user["id"])
+    user_email = str(current_user.get("email", "")).strip() or None
+
+    ticket_id = f"TRN-{str(uuid.uuid4())[:8].upper()}"
+    link = os.getenv("TRAINING_TICKET_BASE_URL", "https://demo-tickets.local/tickets")
+    status = "open"
+
+    if agent_runner._zammad_enabled():
+        zammad = agent_runner._create_zammad_ticket(
+            question=payload.title,
+            reason=f"{payload.description}\n\nOriginal question: {payload.original_question or 'N/A'}",
+            requester_email=user_email,
+        )
+        link = zammad["link"]
+        status = zammad["status"]
+        ticket_id = zammad.get("external_ticket_id") or ticket_id
+    else:
+        link = f"{link.rstrip('/')}/{ticket_id}"
+
+    ticket = get_vector_db().create_training_ticket(
+        ticket_id=ticket_id,
+        question=payload.original_question or payload.title,
+        reason=payload.description,
+        requested_by=user_id,
+        link=link,
+        status=status,
+    )
+    return AgentQueryResponse(
+        answer=f"Ticket created successfully.\n\nTicket Link: {ticket['link']}",
+        mode="action_only",
+        ticket=ticket,
+    )
+
+
 @router.post("/agent/query", response_model=AgentQueryResponse)
 async def agent_query_endpoint(
     query: AgentQueryRequest,
@@ -1151,10 +1193,10 @@ async def rag_query_stream_endpoint(
     user_id = str(current_user["id"])
     history = _resolve_history_for_query(query, current_user)
     prompt_question = _question_with_conversation_context(query.question, history)
-    if query.llm_provider not in {LLMProvider.LOCAL, LLMProvider.OPENROUTER}:
+    if query.llm_provider not in {LLMProvider.LOCAL, LLMProvider.OPENROUTER, LLMProvider.OPENAI}:
         raise HTTPException(
             status_code=400,
-            detail="Streaming is only supported for LOCAL and OPENROUTER providers.",
+            detail=f"Streaming not supported for provider {query.llm_provider.value}.",
         )
 
     engine = get_rag_engine()
@@ -1225,10 +1267,10 @@ async def rag_query_stream_events_endpoint(
     Event envelope:
       {"type": "...", "data": {...}}
     """
-    if query.llm_provider not in {LLMProvider.LOCAL, LLMProvider.OPENROUTER}:
+    if query.llm_provider not in {LLMProvider.LOCAL, LLMProvider.OPENROUTER, LLMProvider.OPENAI}:
         raise HTTPException(
             status_code=400,
-            detail="Structured streaming is only supported for LOCAL and OPENROUTER providers.",
+            detail=f"Structured streaming not supported for provider {query.llm_provider.value}.",
         )
 
     engine = get_rag_engine()

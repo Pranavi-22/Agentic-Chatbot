@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FileText,
   AlertCircle,
+  Ticket,
 } from "lucide-react";
 
 import { MarkdownRenderer } from "../MarkdownRenderer";
@@ -14,9 +15,10 @@ import type { ChatMessage } from "../../../../shared/types/chat";
 interface MessageBubbleProps {
   message: ChatMessage;
   isStreaming?: boolean;
+  onCreateTicket?: (message: ChatMessage) => void;
 }
 
-export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, onCreateTicket }: MessageBubbleProps) {
   const isUser = message.role === "user";
   const [showSources, setShowSources] = useState(false);
 
@@ -101,6 +103,43 @@ export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
             </span>
           ) : null}
         </div>
+
+        {/* Ticket confirmation prompt */}
+        {message.needsTicket && !message.ticket && (
+          <div className="mt-3 bg-amber-900/20 border border-amber-500/40 rounded-xl px-4 py-3 flex items-start gap-3">
+            <Ticket className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
+            <div className="flex-1">
+              <p className="text-sm text-amber-200 font-medium">No answer found in the knowledge base.</p>
+              <p className="text-xs text-amber-300/70 mt-0.5">Would you like to create a training ticket so this can be addressed?</p>
+              <button
+                onClick={() => onCreateTicket?.(message)}
+                className="mt-2 text-xs bg-amber-600 hover:bg-amber-500 text-white px-3 py-1.5 rounded-lg transition-colors font-medium"
+              >
+                Create Ticket
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Ticket created confirmation */}
+        {message.ticket && (
+          <div className="mt-3 bg-emerald-900/20 border border-emerald-500/40 rounded-xl px-4 py-3 flex items-start gap-3">
+            <Ticket className="w-5 h-5 text-emerald-400 flex-shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm text-emerald-200 font-medium">Ticket created successfully</p>
+              {typeof message.ticket.link === 'string' && (
+                <a
+                  href={message.ticket.link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-emerald-400 hover:text-emerald-300 underline mt-0.5 block"
+                >
+                  {message.ticket.link}
+                </a>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Error State */}
         {message.error && (

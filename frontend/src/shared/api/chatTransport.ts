@@ -1,6 +1,4 @@
 import { API_BASE_URL } from './config';
-import { parseSSEJson } from './sse';
-import { parseChatEvent } from './chatEventSchema';
 import { authorizedFetch } from './httpClient';
 import type { ChatEvent, RAGStreamRequest } from '../types/chat';
 
@@ -18,12 +16,12 @@ interface RAGQueryResponse {
 
 interface AgentQueryResponse {
   answer: string;
-  mode?: 'qa' | 'qa_action' | 'action_only';
+  mode?: 'qa' | 'qa_action' | 'action_only' | 'needs_ticket';
   sources?: Array<Record<string, unknown>>;
   ticket?: Record<string, unknown> | null;
+  pending_ticket_reason?: string;
+  original_question?: string;
 }
-
-const STREAMING_PROVIDERS = new Set(['local', 'openrouter']);
 
 function toSourceEventPayload(source: Record<string, unknown>, index: number) {
   const chunkMetadata = (source.chunk_metadata as Record<string, unknown> | undefined) ?? {};
@@ -49,36 +47,7 @@ function toSourceEventPayload(source: Record<string, unknown>, index: number) {
 
 export class SseChatTransport implements ChatTransport {
   async *sendMessage(payload: RAGStreamRequest, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
-    if (STREAMING_PROVIDERS.has(payload.llm_provider)) {
-      const response = await authorizedFetch(`${API_BASE_URL}/rag/query/stream/events`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-        signal,
-      });
-
-      if (!response.ok) {
-        let detail = `Request failed with status ${response.status}`;
-        try {
-          const body = await response.json();
-          detail = body?.detail ?? detail;
-        } catch {
-          // Keep fallback detail.
-        }
-
-        throw new Error(detail);
-      }
-
-      for await (const event of parseSSEJson(response, parseChatEvent, signal)) {
-        yield event;
-      }
-      return;
-    }
-
-    const useAgentEndpoint = payload.llm_provider === 'openai';
-    const endpoint = useAgentEndpoint ? `${API_BASE_URL}/agent/query` : `${API_BASE_URL}/rag/query`;
+    const endpoint = `${API_BASE_URL}/agent/query`;
     const response = await authorizedFetch(endpoint, {
       method: 'POST',
       headers: {
@@ -131,7 +100,33 @@ export class SseChatTransport implements ChatTransport {
       }
     }
 
-    const ticket = (body as AgentQueryResponse).ticket;
+    const agentBody = body as AgentQueryResponse;
+    const ticket = agentBody.ticket;
+
+    // If backend says needs_ticket, emit confirmation event instead of auto-creating
+    if (agentBody.mode === 'needs_ticket' && agentBody.pending_ticket_reason) {
+      yield {
+        type: 'final' as const,
+        data: {
+          answer: agentBody.answer,
+          timings_ms: {} as Record<string, number>,
+          retrieved_count: sources.length,
+          prompt_context_count: 0,
+        },
+      };
+      yield {
+        type: 'needs_ticket',
+        data: {
+          reason: agentBody.pending_ticket_reason,
+          original_question: agentBody.original_question ?? '',
+        },
+      };
+      yield { type: 'status', data: { stage: 'generation', state: 'done', label: 'Generation complete' } };
+      yield { type: 'done', data: {} };
+      return;
+    }
+
+    // Existing ticket (already created — lookup path)
     if (ticket && typeof ticket === 'object') {
       const link = typeof ticket.link === 'string' ? ticket.link : '';
       const ticketId = typeof ticket.ticket_id === 'string' ? ticket.ticket_id : 'TRAINING-TICKET';
@@ -147,22 +142,22 @@ export class SseChatTransport implements ChatTransport {
       };
     }
 
-    let finalAnswer = body.answer ?? '';
+    let finalAnswer = agentBody.answer ?? '';
     if (ticket && typeof ticket === 'object' && typeof ticket.link === 'string' && ticket.link) {
       finalAnswer = `${finalAnswer}\n\nTicket Link: ${ticket.link}`;
     }
 
-    const timingsMs =
-      'timings_ms' in body && body.timings_ms && typeof body.timings_ms === 'object'
-        ? body.timings_ms
+    const timingsMs: Record<string, number> =
+      'timings_ms' in agentBody && agentBody.timings_ms && typeof agentBody.timings_ms === 'object'
+        ? (agentBody.timings_ms as Record<string, number>)
         : {};
     const retrievedCount =
-      'retrieved_count' in body && typeof body.retrieved_count === 'number'
-        ? body.retrieved_count
+      'retrieved_count' in agentBody && typeof agentBody.retrieved_count === 'number'
+        ? agentBody.retrieved_count
         : sources.length;
     const promptContextCount =
-      'prompt_context_count' in body && typeof body.prompt_context_count === 'number'
-        ? body.prompt_context_count
+      'prompt_context_count' in agentBody && typeof agentBody.prompt_context_count === 'number'
+        ? agentBody.prompt_context_count
         : 0;
 
     yield {

@@ -16,12 +16,14 @@ import { useChatSessionsQuery } from '../hooks/useChatSessionsQuery';
 import { useSaveSessionMutation } from '../hooks/useSaveSessionMutation';
 import { useSendMessageMutation } from '../hooks/useSendMessageMutation';
 import { useDeleteSessionMutation } from '../hooks/useDeleteSessionMutation';
-import { RAG_DEFAULT_SOURCE_ID, RAG_DEFAULT_TOP_K } from '../../../shared/api/config';
+import { RAG_DEFAULT_SOURCE_ID, RAG_DEFAULT_TOP_K, API_BASE_URL } from '../../../shared/api/config';
 import { useAuth } from '../../auth/context/AuthContext';
+import { authorizedFetch } from '../../../shared/api/httpClient';
 
 import { Sidebar } from './layout/Sidebar';
 import { ChatArea } from './chat/ChatArea';
 import { ChatInput } from './chat/ChatInput';
+import { TicketModal } from './ui/TicketModal';
 import { Menu } from 'lucide-react';
 import { Button } from './ui/Button';
 
@@ -42,6 +44,8 @@ type ChatAction =
   | { type: 'set_error'; messageId: string; error: string }
   | { type: 'set_usage'; messageId: string; usage: ChatUsage }
   | { type: 'apply_final'; messageId: string; answer: string }
+  | { type: 'set_needs_ticket'; messageId: string; reason: string; originalQuestion: string }
+  | { type: 'set_ticket'; messageId: string; ticket: Record<string, unknown> }
   | { type: 'complete'; messageId: string };
 
 const initialState: ChatState = {
@@ -140,6 +144,29 @@ function chatReducer(state: ChatState, action: ChatAction): ChatState {
         session: updateAssistantMessage(state.session, action.messageId, (message) => ({
           ...message,
           content: action.answer.trim() ? action.answer : message.content,
+        })),
+      };
+    }
+    case 'set_needs_ticket': {
+      if (!state.session) return state;
+      return {
+        ...state,
+        session: updateAssistantMessage(state.session, action.messageId, (message) => ({
+          ...message,
+          needsTicket: true,
+          pendingTicketReason: action.reason,
+          originalQuestion: action.originalQuestion,
+        })),
+      };
+    }
+    case 'set_ticket': {
+      if (!state.session) return state;
+      return {
+        ...state,
+        session: updateAssistantMessage(state.session, action.messageId, (message) => ({
+          ...message,
+          needsTicket: false,
+          ticket: action.ticket,
         })),
       };
     }
@@ -244,6 +271,8 @@ export function ChatPage() {
   const [_composerError, setComposerError] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isNewChatMode, setIsNewChatMode] = useState(false);
+  const [ticketModal, setTicketModal] = useState<{ messageId: string; reason: string; originalQuestion: string } | null>(null);
+  const [isSubmittingTicket, setIsSubmittingTicket] = useState(false);
 
   const persistedSessionIds = useMemo(
     () => new Set((sessionsQuery.data ?? []).map((session) => session.id)),
@@ -448,6 +477,16 @@ export function ChatPage() {
             return;
           }
 
+          if (event.type === 'needs_ticket') {
+            dispatchStreamAction({
+              type: 'set_needs_ticket',
+              messageId: assistantMessageId,
+              reason: event.data.reason,
+              originalQuestion: event.data.original_question,
+            });
+            return;
+          }
+
           if (event.type === 'error') {
             dispatchStreamAction({ type: 'set_error', messageId: assistantMessageId, error: event.data.message });
             return;
@@ -548,6 +587,41 @@ export function ChatPage() {
     }
   };
 
+  const onCreateTicket = (message: ChatMessage) => {
+    setTicketModal({
+      messageId: message.id,
+      reason: message.pendingTicketReason ?? '',
+      originalQuestion: message.originalQuestion ?? '',
+    });
+  };
+
+  const onSubmitTicket = async (data: { title: string; description: string; priority: string }) => {
+    if (!ticketModal) return;
+    setIsSubmittingTicket(true);
+    try {
+      const res = await authorizedFetch(`${API_BASE_URL}/agent/ticket/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: data.title,
+          description: data.description,
+          priority: data.priority,
+          original_question: ticketModal.originalQuestion,
+          reason: ticketModal.reason,
+        }),
+      });
+      if (!res.ok) throw new Error('Failed to create ticket');
+      const body = await res.json();
+      dispatch({ type: 'set_ticket', messageId: ticketModal.messageId, ticket: body.ticket ?? {} });
+      if (stateRef.current.session) await persistSession(stateRef.current.session);
+    } catch (e) {
+      console.error('Ticket creation failed', e);
+    } finally {
+      setIsSubmittingTicket(false);
+      setTicketModal(null);
+    }
+  };
+
   if (!user) {
     return null;
   }
@@ -621,6 +695,7 @@ export function ChatPage() {
           messages={state.session?.messages ?? []}
           isStreaming={isStreaming}
           streamingMessageId={state.streamingMessageId}
+          onCreateTicket={onCreateTicket}
         />
 
         <div className="p-4 bg-gradient-to-t from-slate-950 to-transparent">
@@ -631,6 +706,16 @@ export function ChatPage() {
           />
         </div>
       </div>
+
+      {ticketModal && (
+        <TicketModal
+          originalQuestion={ticketModal.originalQuestion}
+          reason={ticketModal.reason}
+          onSubmit={onSubmitTicket}
+          onClose={() => setTicketModal(null)}
+          isSubmitting={isSubmittingTicket}
+        />
+      )}
     </div>
   );
 }

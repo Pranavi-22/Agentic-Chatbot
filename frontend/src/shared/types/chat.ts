@@ -68,10 +68,18 @@ export interface ErrorEvent {
 
 export interface DoneEvent {
   type: 'done';
-  data: Record<string, never>;
+  data: Record<string, unknown>;
 }
 
-export type ChatEvent = StatusEvent | TokenEvent | SourceEvent | FinalEvent | ErrorEvent | DoneEvent;
+export interface NeedsTicketEvent {
+  type: 'needs_ticket';
+  data: {
+    reason: string;
+    original_question: string;
+  };
+}
+
+export type ChatEvent = StatusEvent | TokenEvent | SourceEvent | FinalEvent | ErrorEvent | DoneEvent | NeedsTicketEvent;
 
 export interface RAGStreamRequest {
   question: string;
@@ -100,6 +108,10 @@ export interface ChatMessage {
   sources?: ChatSource[];
   statusHistory?: PipelineStatusItem[];
   usage?: ChatUsage;
+  needsTicket?: boolean;
+  pendingTicketReason?: string;
+  originalQuestion?: string;
+  ticket?: Record<string, unknown>;
 }
 
 export interface ChatSession {

@@ -171,12 +171,13 @@ class LangChainAgentRunner:
     def _model_string(llm_provider: LLMProvider) -> str:
         if llm_provider == LLMProvider.OPENAI:
             return f"openai:{os.getenv('OPENAI_MODEL', 'gpt-4o-mini')}"
+        if llm_provider == LLMProvider.OPENROUTER:
+            return f"openai/{os.getenv('OPENROUTER_MODEL', 'deepseek/deepseek-r1-0528:free')}"
+        if llm_provider == LLMProvider.LOCAL:
+            return f"ollama/{os.getenv('LOCAL_LLM_MODEL', 'llama3.1:8b')}"
         raise HTTPException(
             status_code=400,
-            detail=(
-                "LangChain agent prototype currently supports llm_provider='openai' only. "
-                "Use /rag/query for other providers."
-            ),
+            detail=f"Unsupported llm_provider: {llm_provider.value}",
         )
 
     @staticmethod
@@ -229,42 +230,9 @@ class LangChainAgentRunner:
                     mode="action_only",
                     ticket=existing,
                 )
+        # Never auto-create tickets — always ask user for confirmation first.
 
-        explicit_ticket_request = bool(
-            re.search(
-                r"\b(create|open|raise|submit)\b.{0,24}\b(ticket|case|request)\b",
-                request.question.lower(),
-            )
-        )
-        if explicit_ticket_request and request.create_ticket_on_unresolved:
-            ticket_id = f"TRN-{str(uuid.uuid4())[:8].upper()}"
-            link = os.getenv("TRAINING_TICKET_BASE_URL", "https://demo-tickets.local/tickets")
-            status = "open"
-            if self._zammad_enabled():
-                zammad = self._create_zammad_ticket(
-                    question=request.question,
-                    reason="User explicitly requested ticket creation.",
-                    requester_email=user_email,
-                )
-                link = zammad["link"]
-                status = zammad["status"]
 
-            ticket = vector_db.create_training_ticket(
-                ticket_id=ticket_id,
-                question=request.question,
-                reason="User explicitly requested ticket creation.",
-                requested_by=user_id,
-                link=link if self._zammad_enabled() else f"{link.rstrip('/')}/{ticket_id}",
-                status=status,
-            )
-            return AgentQueryResponse(
-                answer=(
-                    f"A training ticket has been created as requested.\n\n"
-                    f"Ticket Link: {ticket.get('link')}"
-                ),
-                mode="action_only",
-                ticket=ticket,
-            )
 
         @tool
         def knowledge_base_search(user_question: str) -> str:
@@ -305,32 +273,9 @@ class LangChainAgentRunner:
 
         @tool
         def create_training_ticket(reason: str) -> str:
-            """Create a training ticket when internal knowledge is insufficient."""
-            if not request.create_ticket_on_unresolved:
-                return "TICKET_CREATION_DISABLED"
-
-            ticket_id = f"TRN-{str(uuid.uuid4())[:8].upper()}"
-            link = os.getenv("TRAINING_TICKET_BASE_URL", "https://demo-tickets.local/tickets")
-            status = "open"
-            if self._zammad_enabled():
-                zammad = self._create_zammad_ticket(
-                    question=request.question,
-                    reason=reason,
-                    requester_email=user_email,
-                )
-                link = zammad["link"]
-                status = zammad["status"]
-
-            ticket = vector_db.create_training_ticket(
-                ticket_id=ticket_id,
-                question=request.question,
-                reason=reason,
-                requested_by=user_id,
-                link=link if self._zammad_enabled() else f"{link.rstrip('/')}/{ticket_id}",
-                status=status,
-            )
-            state["ticket"] = ticket
-            return json.dumps(ticket, default=str)
+            """Signal that knowledge is insufficient. Do NOT create a ticket automatically — just store the reason."""
+            state["pending_ticket_reason"] = reason
+            return "TICKET_CONFIRMATION_REQUIRED: The user will be asked if they want to create a ticket. Do not say a ticket was created."
 
         system_prompt = (
             "You are an enterprise compliance assistant agent.\n"
@@ -392,10 +337,23 @@ class LangChainAgentRunner:
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Agent execution failed: {exc}") from exc
 
-        mode = "qa_action" if state.get("ticket") else "qa"
+        pending_reason = state.get("pending_ticket_reason")
+        mode = "qa_action" if state.get("ticket") else ("needs_ticket" if pending_reason else "qa")
+        # Strip any hallucinated ticket references from the answer when no ticket was actually created
+        clean_answer = answer
+        if pending_reason and not state.get("ticket"):
+            import re as _re
+            clean_answer = _re.sub(
+                r"(Ticket (ID|Link|created)[^\n]*\n?|TRN-[A-F0-9]{8}[^\n]*\n?|https?://[^\s]*ticket[^\s]*)",
+                "",
+                answer,
+                flags=_re.IGNORECASE,
+            ).strip()
         return AgentQueryResponse(
-            answer=answer,
+            answer=clean_answer,
             mode=mode,
             sources=state.get("sources") or [],
             ticket=state.get("ticket"),
+            pending_ticket_reason=pending_reason,
+            original_question=request.question if pending_reason else None,
         )

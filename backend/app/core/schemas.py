@@ -148,9 +148,21 @@ class AgentQueryResponse(BaseModel):
     """Agent query response with optional action result."""
 
     answer: str
-    mode: Literal["qa", "qa_action", "action_only"] = "qa"
+    mode: Literal["qa", "qa_action", "action_only", "needs_ticket"] = "qa"
     sources: List[Dict[str, Any]] = Field(default_factory=list)
     ticket: Optional[Dict[str, Any]] = None
+    pending_ticket_reason: Optional[str] = None
+    original_question: Optional[str] = None
+
+
+class CreateTicketRequest(BaseModel):
+    """Manual ticket creation request from user confirmation."""
+
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=2000)
+    priority: str = "2 normal"
+    original_question: Optional[str] = None
+    reason: Optional[str] = None
 
 
 class UserSignupRequest(BaseModel):
