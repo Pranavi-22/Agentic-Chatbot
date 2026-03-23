@@ -612,8 +612,22 @@ export function ChatPage() {
       });
       if (!res.ok) throw new Error('Failed to create ticket');
       const body = await res.json();
-      dispatch({ type: 'set_ticket', messageId: ticketModal.messageId, ticket: body.ticket ?? {} });
-      if (stateRef.current.session) await persistSession(stateRef.current.session);
+      const createdTicket = body.ticket ?? {};
+      dispatch({ type: 'set_ticket', messageId: ticketModal.messageId, ticket: createdTicket });
+      // Build updated session with ticket applied so we persist the correct state
+      const currentSession = stateRef.current.session;
+      if (currentSession) {
+        const updatedSession: ChatSession = {
+          ...currentSession,
+          updatedAt: Date.now(),
+          messages: currentSession.messages.map((m) =>
+            m.id === ticketModal.messageId
+              ? { ...m, needsTicket: false, ticket: createdTicket }
+              : m
+          ),
+        };
+        await persistSession(updatedSession);
+      }
     } catch (e) {
       console.error('Ticket creation failed', e);
     } finally {
